@@ -1,5 +1,5 @@
 // ─── stanze/stanze.js ────────────────────────────────────────────────────────
-// Galleria continua: l'atrio e le sale condividono la stessa scena.
+// Corridoio continuo, con geometrie e locandine caricate vicino alla camera.
 import * as THREE from "three";
 import { GLTFLoader } from "./vendor/loaders/GLTFLoader.js";
 import { loadDB } from "../storage.js?v=df6c3f1";
@@ -12,24 +12,36 @@ const q = new URLSearchParams(location.search);
 // Nomi TMDb (film e serie) → nome della stanza. Un genere può finire in più stanze.
 const GENRE_ALIAS = { Dramma: ["Drama"], "Azione & Avventura": ["Azione", "Avventura"], "Action & Adventure": ["Azione", "Avventura"], Kids: ["Famiglia"], "Sci-Fi & Fantasy": ["Fantascienza", "Fantasy"], "War & Politics": ["Guerra"], Bambini: ["Famiglia"] };
 const LABEL = { Drama: "Dramma" };
-function groupByGenre(db) {
-  const seen = new Set(), all = [];
-  [...(db.seen || []), ...(db.watchlist || [])].forEach((f) => {
-    const k = `${f.media_type}|${f.id}`;
-    if (!seen.has(k)) { seen.add(k); all.push(f); }
-  });
-  const by = new Map();
-  all.forEach((f) => {
-    const gs = new Set();
-    (f.genre_names || []).forEach((g) => (GENRE_ALIAS[g] || [g]).forEach((x) => gs.add(x)));
-    gs.forEach((g) => { if (!by.has(g)) by.set(g, []); by.get(g).push(f); });
-  });
-  return by;
+function filmGenres(film) {
+  return [...new Set((film.genre_names || []).flatMap((genre) => GENRE_ALIAS[genre] || [genre]))];
 }
-const rank = (f) => (Number(f.vote) || 0) * 1000 + (Number(f.vote_average) || 0) * 10 + (Number(f.popularity) || 0) / 1000;
+
+function randomSequence(seed) {
+  return () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+}
+
+function mix(items, random) {
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+
+function libraryFilms(db) {
+  const unique = new Map();
+  for (const film of [...(db.seen || []), ...(db.watchlist || [])]) {
+    const key = `${film.media_type}|${film.id}`;
+    if (!unique.has(key)) unique.set(key, film);
+  }
+  return mix([...unique.values()], randomSequence(86));
+}
 function demoFilms(n, genre) {
   const t = ["Il Rituale", "Notte Nera", "La Casa in Fondo", "Sotto la Pelle", "Ultimo Piano", "Eco", "Nebbia", "Il Visitatore", "Sette Porte", "Cripta", "Lo Specchio", "Respiro", "Fuori Orario", "Il Custode"];
-  return Array.from({ length: n }, (_, i) => ({ id: 9000 + i, media_type: "movie", title: t[i % t.length], year: 1974 + (i * 7) % 52, vote: [9, 8, 7, 8.5, 6, 5, 7.5, 4, 9.5, 6.5, 3, 8, 7, 5.5][i % 14], genre_names: [genre], director: "Regista " + (i + 1), cast: ["Attore A", "Attrice B"], poster_path: "" }));
+  return Array.from({ length: n }, (_, i) => ({ id: 9000 + i, media_type: "movie", title: t[i % t.length], year: 1974 + (i * 7) % 52, vote: [9, 8, 7, 8.5, 6, 5, 7.5, 4, 9.5, 6.5, 3, 8, 7, 5.5][i % 14], genre_names: [genre[i % genre.length]], director: "Regista " + (i + 1), cast: ["Attore A", "Attrice B"], poster_path: "" }));
 }
 
 // ─── renderer / scena ────────────────────────────────────────────────────────
@@ -46,7 +58,7 @@ renderer?.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
 if (renderer) {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.1;
+  renderer.toneMappingExposure = 1.02;
 }
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x020203);
@@ -97,46 +109,34 @@ function canvasTex(w, h, draw) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = aniso;
   return t;
 }
-function labelTexture(lines, w = 512, h = 160, color = "#d8d2c8", bg = "#0b0908") {
-  return canvasTex(w, h, (g) => {
-    g.fillStyle = bg; g.fillRect(0, 0, w, h);
-    g.strokeStyle = "#ffffff22"; g.strokeRect(6, 6, w - 12, h - 12);
-    g.fillStyle = color; g.textAlign = "center"; g.textBaseline = "middle";
-    lines.forEach(([txt, size, y, spacing]) => { g.font = `800 ${size}px Outfit, sans-serif`; g.letterSpacing = spacing || "0px"; g.fillText(txt, w / 2, y); });
-  });
-}
 function wrapTitle(g, txt, maxW) {
   const words = txt.split(" "), rows = []; let row = "";
   words.forEach((w) => { const t = row ? row + " " + w : w; if (g.measureText(t).width > maxW && row) { rows.push(row); row = w; } else row = t; });
   rows.push(row); return rows.slice(0, 4);
 }
 function placeholderPoster(film) {
+  const random = randomSequence(Number(film.id) || 171);
+  const palettes = [["#2c2020", "#a46a52"], ["#233136", "#83a09a"], ["#292823", "#a38a58"], ["#272337", "#8e758e"], ["#44311f", "#bf9b68"]];
+  const [ink, accent] = palettes[Math.floor(random() * palettes.length)];
   return canvasTex(128, 192, (g, w, h) => {
-    g.fillStyle = "#332a25"; g.fillRect(0, 0, w, h);
-    g.strokeStyle = "#96816a"; g.strokeRect(6.5, 6.5, w - 13, h - 13);
-    g.fillStyle = "#e4d5c0"; g.textAlign = "center"; g.font = "bold 17px Georgia, serif";
-    const lines = wrapTitle(g, titleOf(film), w - 24);
-    lines.forEach((line, i) => g.fillText(line, w / 2, 90 + (i - (lines.length - 1) / 2) * 20, w - 22));
-    g.font = "12px Georgia, serif";
-    g.fillText(yearOf(film) || "", w / 2, 159);
+    g.fillStyle = "#b5a68d"; g.fillRect(0, 0, w, h);
+    g.fillStyle = ink; g.fillRect(3, 3, w - 6, h - 6);
+    const x = 25 + random() * 78, y = 53 + random() * 41;
+    const glow = g.createRadialGradient(x, y, 4, x, y, 64);
+    glow.addColorStop(0, accent); glow.addColorStop(1, ink);
+    g.fillStyle = glow; g.fillRect(4, 4, w - 8, 118);
+    g.fillStyle = ink;
+    for (let i = 0; i < 4; i++) {
+      const px = random() * w;
+      g.beginPath(); g.moveTo(px - 15, 119); g.lineTo(px + random() * 16, 29 + random() * 53);
+      g.lineTo(px + 22, 119); g.fill();
+    }
+    g.fillStyle = "#dfd3b9"; g.textAlign = "center"; g.font = "bold 15px Georgia, serif";
+    wrapTitle(g, titleOf(film), w - 20).forEach((line, i) => g.fillText(line, w / 2, 127 + i * 13, w - 18));
+    g.font = "9px Georgia, serif"; g.fillText(yearOf(film) || "", w / 2, h - 9);
   });
 }
-// libera la memoria video di tutto ciò che sta in un gruppo
-function clearGroup(g) {
-  g.traverse((o) => {
-    if (o.userData.shared) return;       // parti dei modelli in cache: restano per le stanze dopo
-    o.geometry?.dispose();
-    if (o.userData.keepMaterial) return;
-    [].concat(o.material || []).forEach((m) => { ["map", "normalMap", "emissiveMap"].forEach((k) => { if (m[k] && !m[k].userData.keep) m[k].dispose(); }); m.dispose(); });
-  });
-  g.clear();
-}
 
-function specMat(spec, rx, ry) {
-  return surface(spec.tex, rx, ry, spec.tint ?? 0xffffff, spec.rough ?? 0.85, spec.metal ?? 0);
-}
-
-// ─── oggetti 3D (modelli GLB del gioco Horror, CC0 dove indicato nei crediti) ─
 const gltf = new GLTFLoader();
 const modelCache = new Map();
 function loadModel(name) {
@@ -147,489 +147,309 @@ function loadModel(name) {
   }).catch((e) => { console.warn("modello", name, e); return null; }));
   return modelCache.get(name);
 }
-// Oggetti per stanza: ai lati degli archi, negli angoli e sotto le locandine.
-const PROPS = {
-  Horror: { entrance: ["chair", "vintage_grandfather_clock_01", "ornate_mirror_01", "cart", "marble_bust_01@stool", "bin"], floor: ["bin", "garden_gnome", "can"], end: ["shelf", "horse_head@cabinet", "ornate_mirror_01", "chair"] },
-  Mistero: { entrance: ["vintage_grandfather_clock_01", "cabinet", "marble_bust_01@stool", "slamp2", "vintage_pocket_watch@stool", "shelf"], floor: ["stool", "wicker_basket_02", "can"], end: ["ornate_mirror_01", "cabinet", "industrial_microscope@cabinet", "stool"] },
-  Thriller: { entrance: ["rack", "classic_laptop@cabinet", "cart", "television_02@cart", "industrial_microscope@cabinet", "bin"], floor: ["bin", "can", "television_02"], end: ["cabinet", "rack", "spray_paint_bottles_02", "cart"] },
-  Fantascienza: { entrance: ["vintage_spacecraft_instrument@cabinet", "television_02@cart", "classic_laptop@cabinet", "cart", "vintage_spacecraft_instrument@stool", "rack"], floor: ["television_02", "vintage_spacecraft_instrument"], end: ["vintage_spacecraft_instrument@cabinet", "classic_laptop@cabinet", "rack", "television_02@cart"] },
-  Drama: { entrance: ["marble_bust_01@stool", "ornate_mirror_01", "CoffeeTable_01", "slamp2", "lion_head@stool", "cabinet"], floor: ["stool", "CoffeeTable_01", "wicker_basket_02"], end: ["vintage_grandfather_clock_01", "ornate_mirror_01", "marble_bust_01@stool", "slamp2"] },
-  Azione: { entrance: ["rack", "spray_paint_bottles_02", "stove", "tank", "ammo", "stove"], floor: ["stove", "tank", "spray_paint_bottles_02"], end: ["ammo", "stove", "spray_paint_bottles_02", "rack"] },
-  Avventura: { entrance: ["seadogs_compass@stool", "wicker_basket_02", "stove", "fishermans_hat@stool", "ammo", "slamp2"], floor: ["ammo", "can", "wicker_basket_02", "stove"], end: ["ammo", "stove", "seadogs_compass@cabinet", "stool"] },
-  Animazione: { entrance: ["garden_gnome", "tank", "spray_paint_bottles_02", "stool", "cart", "wicker_basket_02"], floor: ["stool", "can", "garden_gnome"], end: ["cart", "tank", "garden_gnome", "television_02@cart"] },
-  Commedia: { entrance: ["garden_gnome", "cabinet", "television_02@cart", "fishermans_hat@stool", "stool", "wicker_basket_02"], floor: ["stool", "bin", "garden_gnome"], end: ["cart", "television_02@cabinet", "CoffeeTable_01", "stool"] },
-  Crime: { entrance: ["slamp1", "spray_paint_bottles_02", "stove", "classic_laptop@cabinet", "bin", "vintage_pocket_watch@stool"], floor: ["bin", "stove", "spray_paint_bottles_02"], end: ["slamp1", "cabinet", "television_02@cart", "bin"] },
-  Documentario: { entrance: ["shelf", "industrial_microscope@cabinet", "seadogs_compass@stool", "television_02@cart", "marble_bust_01@stool", "cabinet"], floor: ["stool", "wicker_basket_02", "can"], end: ["rack", "classic_laptop@cabinet", "cart", "chinese_screen_panels"] },
-  Famiglia: { entrance: ["cabinet", "television_02@cart", "garden_gnome", "shelf", "wicker_basket_02", "stool"], floor: ["stool", "can", "wicker_basket_02", "garden_gnome"], end: ["cabinet", "CoffeeTable_01", "chinese_screen_panels", "stool"] },
-  Fantasy: { entrance: ["slamp1", "lion_head@stool", "garden_gnome", "ornate_mirror_01", "horse_head@stool", "slamp1"], floor: ["stool", "garden_gnome", "wicker_basket_02"], end: ["slamp1", "marble_bust_01@stool", "ornate_mirror_01", "slamp1"] },
-  Storia: { entrance: ["shelf", "vintage_grandfather_clock_01", "marble_bust_01@stool", "ornate_mirror_01", "lion_head@stool", "slamp2"], floor: ["stool", "can", "wicker_basket_02"], end: ["shelf", "vintage_pocket_watch@cabinet", "seadogs_compass@stool", "chinese_screen_panels"] },
-  Musica: { entrance: ["stool", "television_02@cart", "classic_laptop@cabinet", "ornate_mirror_01", "spray_paint_bottles_02", "slamp2"], floor: ["stool", "television_02"], end: ["slamp2", "stool", "cabinet", "chinese_screen_panels"] },
-  Romance: { entrance: ["ornate_mirror_01", "CoffeeTable_01", "marble_bust_01@stool", "slamp2", "wicker_basket_02", "cabinet"], floor: ["stool", "wicker_basket_02", "CoffeeTable_01"], end: ["cabinet", "chinese_screen_panels", "vintage_pocket_watch@stool", "slamp2"] },
-  Guerra: { entrance: ["ammo", "vintage_spacecraft_instrument@cabinet", "tank", "fishermans_hat@stool", "stove", "seadogs_compass@stool"], floor: ["ammo", "tank", "can"], end: ["ammo", "rack", "stove", "vintage_spacecraft_instrument@cart"] },
-  Western: { entrance: ["stove", "horse_head@cabinet", "cabinet", "fishermans_hat@stool", "slamp2", "wicker_basket_02"], floor: ["stool", "stove", "wicker_basket_02", "can"], end: ["shelf", "stove", "seadogs_compass@stool", "horse_head@stool"] },
-};
-
-// ─── i temi: una stanza per genere ───────────────────────────────────────────
-// wall/floor: materiali e dimensioni delle ripetizioni in metri.
-const W = (s, tile, tint, extra = {}) => ({ ...s, tile, tint, ...extra });
-const THEMES = {
-  Horror: { ceil: 0x080808,
-    wall: W({ tex: "brick" }, [2.1, 1.05], 0x5a4a44), floor: W({ tex: "floorA" }, [1.6, 1.6], 0x5a5650, { rough: 0.65 }) },
-  Mistero: { ceil: 0x07060c,
-    wall: W({ tex: "stone" }, [1.8, 1.8], 0x8a78b8), floor: W({ tex: "rubber" }, [1, 1], 0x7a7aa0, { rough: 0.3 }) },
-  Thriller: { ceil: 0x0a0c0c,
-    wall: W({ tex: "tiles" }, [1.2, 1.2], 0x5c6c64), floor: W({ tex: "rubber" }, [1, 1], 0xa8aeb0, { rough: 0.45 }) },
-  Fantascienza: { ceil: 0x0c1824,
-    wall: W({ tex: "tiles" }, [2.4, 2.4], 0xe0eeff, { rough: 0.45, metal: 0.35 }), floor: W({ tex: "floorB" }, [2, 2], 0xffffff, { rough: 0.3, metal: 0.4 }) },
-  Drama: { ceil: 0x1a0608,
-    wall: W({ tex: "velvet" }, [1.1, 1.1], 0xc06068), floor: W({ tex: "planks" }, [1.6, 1.6], 0xb09080, { rough: 0.5 }) },
-  Azione: { ceil: 0x2a2a2a,
-    wall: W({ tex: "rust" }, [2.4, 2.4], 0xe0d0c0, { rough: 0.7, metal: 0.25 }), floor: W({ tex: "floorB" }, [1.8, 1.8], 0xd8b898, { rough: 0.7 }) },
-  Avventura: { ceil: 0x4a3a2a,
-    wall: W({ tex: "cliff" }, [2.2, 2.2], 0xc0987a), floor: W({ tex: "sand" }, [1.8, 1.8], 0xe8c898, { rough: 1 }) },
-  Animazione: { ceil: 0xf0f4ff,
-    wall: W({ tex: "plaster" }, [1.6, 1.6], 0xc9aba0), floor: W({ tex: "parquet" }, [1.2, 1.2], 0xd8b2a0, { rough: 0.4 }) },
-  Commedia: { ceil: 0xfff0d0,
-    wall: W({ tex: "stucco" }, [1.2, 1.2], 0xd6ba8a), floor: W({ tex: "parquet" }, [1.6, 1.6], 0xffe0b0, { rough: 0.5 }) },
-  Crime: { ceil: 0x0a0806,
-    wall: W({ tex: "rust" }, [2.4, 2.4], 0x7a6a60, { rough: 0.6, metal: 0.2 }), floor: W({ tex: "floorB" }, [1.8, 1.8], 0x6a625a, { rough: 0.3 }) },
-  Documentario: { ceil: 0xf4f4f4,
-    wall: W({ tex: "stucco" }, [2.2, 2.2], 0xffffff, { rough: 0.9 }), floor: W({ tex: "floorB" }, [1.8, 1.8], 0xe8e4dc, { rough: 0.35 }) },
-  Famiglia: { ceil: 0xfff8ee,
-    wall: W({ tex: "plaster" }, [2.2, 2.2], 0xb8e8c8, { rough: 0.9 }), floor: W({ tex: "rawwood" }, [1.6, 1.6], 0xe0c8a0) },
-  Fantasy: { ceil: 0x0a1a14,
-    wall: W({ tex: "stone" }, [1.8, 1.8], 0x6aa880), floor: W({ tex: "rocky" }, [1.8, 1.8], 0xd0ffd0, { rough: 1 }) },
-  Storia: { ceil: 0x2a1e14,
-    wall: W({ tex: "stone" }, [1.8, 1.8], 0xd0b490), floor: W({ tex: "floorB" }, [1.8, 1.8], 0xb8a488) },
-  Musica: { ceil: 0x0a0614,
-    wall: W({ tex: "velvet" }, [1.1, 1.1], 0x5a3a9a), floor: W({ tex: "planks" }, [1.6, 1.6], 0x8a7aa8, { rough: 0.4 }) },
-  Romance: { ceil: 0xffe8ee,
-    wall: W({ tex: "velvet" }, [1.1, 1.1], 0xe8a0b4), floor: W({ tex: "parquet" }, [1.6, 1.6], 0xf0e0d8, { rough: 0.45 }) },
-  Guerra: { ceil: 0x1a1c10,
-    wall: W({ tex: "rust" }, [2.4, 2.4], 0x8a9060, { rough: 0.7, metal: 0.2 }), floor: W({ tex: "floorB" }, [1.8, 1.8], 0x6a6444) },
-  Western: { ceil: 0x3a2814,
-    wall: W({ tex: "rawwood" }, [1.6, 1.6], 0xc09a6a), floor: W({ tex: "soil" }, [1.8, 1.8], 0xd8b890, { rough: 1 }) },
-};
-const FALLBACK = { ceil: 0x1a1c20,
-  wall: W({ tex: "plaster" }, [2.4, 2.4], 0xffffff), floor: W({ tex: "parquet" }, [1.6, 1.6], 0x8a8070, { rough: 0.55 }) };
-const themeOf = (g) => THEMES[g] || FALLBACK;
-
-const hub = new THREE.Group();
-scene.add(hub);
-const galleries = [];
-const slots = [];
-const HEIGHT = 3.35;
-const FRAME_SPACING = 1.25;
-const ARCH = 0.94, SPRING = 1.91, CLEARANCE = 0.24;
-const ambient = { fog: [0x171310, 0.012], sky: 0xffede0, ground: 0x72675f };
-const wallFinish = new THREE.Color(0xa29385);
-
-function displayLayout(films) {
-  const rated = films.filter((film) => Number(film.vote) > 0).length;
-  // Il voto personale misura la collezione. Una piccola quota dà spazio anche ai titoli in lista.
-  const scale = Math.min(1, Math.sqrt((rated + Math.min(5, (films.length - rated) / 4)) / 44));
-  const width = 4.35 + 4.05 * scale;
-  const depth = 4.45 + 9.75 * scale;
-  const displays = [];
-  const rearCount = Math.floor((width - 0.65) / FRAME_SPACING);
-  for (let i = 0; i < rearCount; i++) {
-    displays.push([(i - (rearCount - 1) / 2) * FRAME_SPACING, -depth + 0.035, 0]);
-  }
-  const sideCount = Math.floor((depth - 1.25) / FRAME_SPACING);
-  const first = -(depth + (sideCount - 1) * FRAME_SPACING) / 2;
-  for (let i = 0; i < sideCount; i++) {
-    for (const side of [-1, 1]) displays.push([side * (width / 2 - 0.035), first + i * FRAME_SPACING, -side * Math.PI / 2]);
-  }
-  for (let x = 1.83; x < width / 2 - 0.62; x += FRAME_SPACING) {
-    for (const side of [-1, 1]) displays.push([side * x, -0.04, Math.PI]);
-  }
-  const panels = depth >= 11.2 && width >= 7.15 && films.length > displays.length
-    ? (depth > 12.5 && films.length > displays.length + 6
-      ? [{ x: -1.4, z: -depth * 0.34 }, { x: 1.4, z: -depth * 0.66 }]
-      : [{ x: -1.35, z: -depth * 0.52 }])
-    : [];
-  for (const { x, z } of panels) {
-    for (const side of [1, -1]) {
-      for (let i = -1; i <= 1; i++) displays.push([x + side * 0.074, z + i * FRAME_SPACING, side * Math.PI / 2]);
-    }
-  }
-  return { rated, width, depth, displays, panels, pages: Math.ceil(films.length / displays.length) };
+// Ogni tratto ha una pianta libera e due pareti coperte di carta. Il limite è
+// sulla memoria, non sul numero di titoli: i tratti lontani vengono ricreati.
+const LENGTH = 8.6, HALF_WIDTH = 2.45, HEIGHT = 3.2;
+const FILMS_PER_SECTION = 42, SECTION_RADIUS = 3, POSTER_RADIUS = 1;
+const sections = new Map();
+const fixtureSpacing = LENGTH / 2;
+let films = [], sectionCount = 1, totalLength = LENGTH;
+const sharedMaterials = new Set();
+const shared = (material) => { sharedMaterials.add(material); return material; };
+const wood = shared(surface("rawwood", 1.2, 1, 0x5b483b));
+const floor = shared(surface("floorA", 2.15, 3.8, 0x9a8b7b));
+const plaster = shared(surface("plaster", 4, 1.5, 0xb7aa97));
+const brick = shared(surface("brick", 4, 1.5, 0x8e6959));
+const ceiling = shared(surface("stucco", 2.4, 4.1, 0x887e72));
+const metal = shared(surface("rust", 1, 1, 0x675e55, 0.63, 0.32));
+const paper = shared(new THREE.MeshStandardMaterial({ color: 0xa5957a, roughness: 0.96 }));
+const tape = shared(new THREE.MeshStandardMaterial({ color: 0xc3ac78, roughness: 0.96 }));
+const tack = shared(new THREE.MeshStandardMaterial({ color: 0x3e3027, metalness: 0.42, roughness: 0.58 }));
+const bulb = shared(new THREE.MeshStandardMaterial({ color: 0xffe6c1, emissive: 0xffbf80, emissiveIntensity: 1.12 }));
+const bulbCold = shared(new THREE.MeshStandardMaterial({ color: 0xdfe9ed, emissive: 0xaccaed, emissiveIntensity: 0.63 }));
+const wallLight = new THREE.Color(0x9d8b7e);
+for (const material of [plaster, brick, wood, ceiling]) {
+  material.emissive.copy(wallLight);
+  material.emissiveMap = material.map;
+  material.emissiveIntensity = 0.085;
 }
-const roomHalfWidth = (g, z) => Math.min(g.width / 2, g.frontHalf - z * g.wallSlope);
-
-function fitEntrance(g, halfFace) {
-  g.frontHalf = Math.min(g.width / 2, halfFace - 0.09);
-  g.wallSlope = (g.width / 2 - g.frontHalf) / g.depth;
-  g.wallAngle = Math.atan(g.wallSlope);
-  g.displays = g.displays.map(([x, z, ry]) => {
-    const side = Math.sign(x);
-    if (ry === -side * Math.PI / 2 && Math.abs(x) === g.width / 2 - 0.035) {
-      return [side * (roomHalfWidth(g, z) - 0.035), z, ry - side * g.wallAngle];
-    }
-    if (ry === Math.PI && z === -0.04) {
-      return [side * (Math.abs(x) < 2 ? 1.74 : 2.87), z, ry];
-    }
-    return [x, z, ry];
-  });
-}
+hemi.color.setHex(0xece2d2);
+hemi.groundColor.setHex(0x5a4b41);
+hemi.intensity = 0.59;
+scene.fog.color.setHex(0x161310);
+scene.fog.density = 0.052;
+scene.background.copy(scene.fog.color);
 
 function mesh(group, geometry, material, x = 0, y = 0, z = 0, ry = 0, rx = 0) {
-  const m = new THREE.Mesh(geometry, material);
-  m.position.set(x, y, z);
-  m.rotation.set(rx, ry, 0);
-  group.add(m);
-  return m;
+  const object = new THREE.Mesh(geometry, material);
+  object.position.set(x, y, z);
+  object.rotation.set(rx, ry, 0);
+  group.add(object);
+  return object;
 }
 
-function openingPath(shape, r, reverse) {
-  const first = reverse ? -r : r;
-  shape.lineTo(first, SPRING);
-  shape.absarc(0, SPRING, r, reverse ? Math.PI : 0, reverse ? 0 : Math.PI, reverse);
-  shape.lineTo(-first, 0);
+function box(group, material, w, h, d, x, y, z) {
+  return mesh(group, new THREE.BoxGeometry(w, h, d), material, x, y, z);
 }
 
-function archFront(gallery) {
-  const { shell, genre, frontHalf, rated } = gallery;
-  const facade = new THREE.Shape();
-  facade.moveTo(-frontHalf, 0);
-  facade.lineTo(-frontHalf, HEIGHT);
-  facade.lineTo(frontHalf, HEIGHT);
-  facade.lineTo(frontHalf, 0);
-  facade.lineTo(ARCH, 0);
-  openingPath(facade, ARCH, false);
-  facade.closePath();
-  const front = new THREE.ShapeGeometry(facade, 20);
-  mesh(shell, front, galleryFacade);
-  const surround = new THREE.Shape();
-  surround.moveTo(-ARCH - 0.19, 0);
-  openingPath(surround, ARCH + 0.19, true);
-  surround.lineTo(ARCH, 0);
-  openingPath(surround, ARCH, false);
-  surround.closePath();
-  const stone = surface("stone", 0.72, 0.72, 0xa09281);
-  stone.emissive.setHex(0x61534a);
-  stone.emissiveIntensity = 0.12;
-  mesh(shell, new THREE.ExtrudeGeometry(surround, { depth: 0.27, bevelEnabled: true, bevelThickness: 0.018, bevelSize: 0.013, bevelSegments: 1, curveSegments: 24 }), stone, 0, 0, -0.135);
-  const name = LABEL[genre] || genre;
-  const sign = labelTexture([[name, name.length > 14 ? 38 : 51, 66], [`${rated} valutati`, 23, 118]], 512, 160, "#44382c", "#d0bca0");
-  mountSign(shell, sign, 1.98, 0.40, 3.09, 0.155);
-  mesh(shell, new THREE.BoxGeometry(2 * ARCH, 0.015, 0.29), stone, 0, 0.007, 0);
-  for (const side of [-1, 1]) {
-    const x = side * 1.43;
-    const metal = new THREE.MeshStandardMaterial({ color: 0x5d4934, metalness: 0.64, roughness: 0.46 });
-    const glass = new THREE.MeshStandardMaterial({ color: 0xeed5b1, emissive: 0xffbe81, emissiveIntensity: 0.58, roughness: 0.42 });
-    mesh(shell, new THREE.BoxGeometry(0.13, 0.33, 0.04), metal, x, 2.18, 0.02);
-    mesh(shell, new THREE.BoxGeometry(0.055, 0.06, 0.19), metal, x, 2.12, 0.12);
-    mesh(shell, new THREE.CylinderGeometry(0.07, 0.105, 0.19, 12), glass, x, 2.26, 0.19);
-    mesh(shell, new THREE.CylinderGeometry(0.1, 0.10, 0.024, 12), metal, x, 2.155, 0.19);
-    gallery.lights.push({ position: shell.localToWorld(new THREE.Vector3(x, 2.23, 0.43)), color: 0xffdbb5, power: 12, exterior: true });
-  }
+function disposeGroup(group) {
+  group.traverse((object) => {
+    if (object.userData.shared) return;
+    object.geometry?.dispose();
+    const material = object.material;
+    if (!material || sharedMaterials.has(material)) return;
+    material.map?.dispose();
+    material.dispose();
+  });
+  group.removeFromParent();
 }
 
-const galleryFacade = surface("plaster", 1 / 2.2, 1 / 1.9, 0xa29683);
-galleryFacade.emissiveMap = galleryFacade.map;
-galleryFacade.emissive.setHex(0x9b8875);
-galleryFacade.emissiveIntensity = 0.20;
-galleryFacade.side = THREE.DoubleSide;
-const darkWood = new THREE.MeshStandardMaterial({ color: 0x482e21, roughness: 0.57, metalness: 0.04 });
-const brass = new THREE.MeshStandardMaterial({ color: 0x92764f, metalness: 0.63, roughness: 0.52 });
+// Tratti del pennarello su una griglia 5×7. Le coordinate cambiano
+// leggermente a ogni lettera per evitare l'effetto insegna stampata.
+const markerLetters = {
+  A: "06 20 46/14 34", B: "06 00 30 41 42 23 03/23 44 45 36 06",
+  C: "40 20 01 04 16 36 45", D: "00 30 42 44 36 06 00", E: "40 00 06 46/03 33",
+  F: "40 00 06/03 33", G: "41 30 10 01 05 16 36 45 43 23",
+  H: "00 06/40 46/03 43", I: "10 30/20 26/16 36", J: "40 45 36 16 05",
+  K: "00 06/40 03 46", L: "00 06 46", M: "06 00 23 40 46",
+  N: "06 00 46 40", O: "10 30 41 45 36 16 05 01 10",
+  P: "06 00 30 41 42 33 03", Q: "10 30 41 45 36 16 05 01 10/34 46",
+  R: "06 00 30 41 42 33 03/23 46", S: "40 10 01 02 13 33 44 45 36 06",
+  T: "00 40/20 26", U: "00 05 16 36 45 40", V: "00 26 40",
+  W: "00 16 23 36 40", X: "00 46/40 06", Y: "00 23 40/23 26",
+  Z: "00 40 06 46", "-": "13 33", "&": "46 11 20 31 22 04 05 16 36 44"
+};
 
-const contactShadow = new THREE.MeshBasicMaterial({
-  map: canvasTex(64, 64, (g) => {
-    const shade = g.createRadialGradient(32, 32, 5, 32, 32, 32);
-    shade.addColorStop(0, "rgba(20, 14, 10, .66)");
-    shade.addColorStop(1, "rgba(20, 14, 10, 0)");
-    g.fillStyle = shade;
-    g.fillRect(0, 0, 64, 64);
-  }),
-  transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1
-});
-
-function addContactShadow(shell, x, z, width, depth) {
-  mesh(shell, new THREE.PlaneGeometry(width, depth), contactShadow, x, 0.005, z, 0, -Math.PI / 2);
-}
-
-function mountSign(shell, sign, w, h, y, z, ry = 0) {
-  mesh(shell, new THREE.BoxGeometry(w + 0.05, h + 0.05, 0.057), darkWood, 0, y, z, ry);
-  const ink = new THREE.MeshStandardMaterial({ map: sign, emissiveMap: sign, emissive: 0xffffff, emissiveIntensity: 0.42, roughness: 0.72 });
-  mesh(shell, new THREE.PlaneGeometry(w, h), ink, 0, y, z + Math.cos(ry) * 0.03, ry);
-
-}
-
-function buildHub(list) {
-  const count = Math.max(5, list.length);
-  const angle = Math.PI / count;
-  const spread = Math.tan(angle);
-  // Ogni parete laterale resta dentro il proprio settore, anche a fondo sala.
-  const halfFace = Math.max(2.18,
-    ...list.map(({ width, depth, displays }) => {
-      const frontFrames = displays.filter(([, z]) => z === -0.04).length;
-      const frameClearance = frontFrames > 2 ? 3.53 : frontFrames ? 2.43 : 0;
-      return Math.max(width * 0.395 + 0.20, width / 2 - depth * spread * 0.9 + 0.09, frameClearance);
-    }));
-  const hubRadius = halfFace / spread;
-  const outline = new THREE.Shape();
-  const roof = surface("plaster", 1 / 2.55, 1 / 2.55, 0x8d7e72);
-  roof.side = THREE.DoubleSide;
-  roof.emissive.setHex(0x62574f);
-  roof.emissiveIntensity = 0.14;
-  const floor = surface("floorA", 1 / 2.8, 1 / 2.8, 0xb0a698, 0.72);
-  const bronze = new THREE.MeshStandardMaterial({ color: 0x84654b, metalness: 0.52, roughness: 0.56, emissive: 0x654f39, emissiveIntensity: 0.12 });
-  for (let i = 0; i < count; i++) {
-    const a = i * 2 * angle, sin = Math.sin(a), cos = Math.cos(a);
-    const x = sin * hubRadius, z = -cos * hubRadius;
-    const cornerX = x - cos * halfFace, cornerY = -z - sin * halfFace;
-    if (i === 0) outline.moveTo(cornerX, cornerY);
-    else outline.lineTo(cornerX, cornerY);
-    const entry = list[i];
-    const slot = { x, z, sin, cos, ry: -a, gallery: null };
-    slots.push(slot);
-    if (entry) {
-      const shell = new THREE.Group();
-      shell.position.set(x, 0, z);
-      shell.rotation.y = -a;
-      scene.add(shell);
-      const gallery = { ...slot, ...entry, shell, theme: themeOf(entry.genre), page: 0, exhibits: new Map(), boxes: [], lights: [] };
-      fitEntrance(gallery, halfFace);
-      slot.gallery = gallery;
-      galleries.push(gallery);
-      archFront(gallery);
-      buildRoom(gallery);
-      for (const side of [-1, 1]) {
-        const offset = side * halfFace * 0.91;
-        const xx = x + cos * offset - sin * 0.07;
-        const zz = z + sin * offset + cos * 0.07;
-        mesh(hub, new THREE.BoxGeometry(0.26, HEIGHT, 0.18), darkWood, xx, HEIGHT / 2, zz, -a);
-        for (const y of [0.135, HEIGHT - 0.085]) mesh(hub, new THREE.BoxGeometry(0.33, 0.16, 0.24), darkWood, xx, y, zz, -a);
+function markerTexture(text, seed) {
+  const random = randomSequence(seed + 588);
+  const letters = text.normalize("NFD").replace(/\p{Mark}/gu, "");
+  return canvasTex(320, 88, (g, w) => {
+    const advance = Math.min(37, (w - 24) / Math.max(letters.length, 1));
+    let x = 10;
+    g.lineCap = g.lineJoin = "round";
+    for (const letter of letters) {
+      const paths = markerLetters[letter];
+      if (paths) {
+        g.save();
+        g.translate(x, 12 + random() * 9);
+        g.rotate((random() - 0.5) * 0.17);
+        g.lineWidth = Math.min(4.7, advance * (0.13 + random() * 0.035));
+        g.strokeStyle = random() < 0.83 ? "#28211ee4" : "#49322adb";
+        for (const stroke of paths.split("/")) {
+          g.beginPath();
+          stroke.split(" ").forEach((point, i) => {
+            const px = (Number(point[0]) + (random() - 0.46) * 0.45) * advance * 0.17;
+            const py = (Number(point[1]) + (random() - 0.4) * 0.33) * 7.3;
+            if (i) g.lineTo(px, py);
+            else g.moveTo(px, py);
+          });
+          g.stroke();
+        }
+        g.restore();
       }
+      x += advance * (0.91 + random() * 0.08);
     }
-    const roomHalf = slot.gallery?.frontHalf || 0;
-    const panels = entry ? [-1, 1].map((side) => [side * (roomHalf + halfFace) / 2, halfFace - roomHalf]) : [[0, 2 * halfFace]];
-    for (const y of [0.087, HEIGHT - 0.061]) {
-      const segments = entry && y < 1 ? [[-1, halfFace - ARCH - 0.23], [1, halfFace - ARCH - 0.23]] : [[0, 2 * halfFace]];
-      for (const [side, length] of segments) {
-        const offset = side * (halfFace - length / 2);
-        mesh(hub, new THREE.BoxGeometry(length, 0.13, 0.08), darkWood,
-          x + cos * offset - sin * 0.037, y, z + sin * offset + cos * 0.037, -a);
-      }
-    }
-    for (const [offset, width] of panels) {
-      const panel = new THREE.PlaneGeometry(width, HEIGHT);
-      const uv = panel.attributes.uv;
-      for (let j = 0; j < uv.count; j++) uv.setXY(j, (uv.getX(j) - 0.5) * width + offset, uv.getY(j) * HEIGHT);
-      mesh(hub, panel, galleryFacade, x + cos * offset, HEIGHT / 2, z + sin * offset, -a);
-    }
-  }
-  outline.closePath();
-  mesh(hub, new THREE.ShapeGeometry(outline), floor, 0, 0, 0, 0, -Math.PI / 2);
-  mesh(hub, new THREE.ShapeGeometry(outline), roof, 0, HEIGHT, 0, 0, -Math.PI / 2);
-  const ceilingBeams = new THREE.MeshStandardMaterial({ color: 0x49332a, emissive: 0x51352c, emissiveIntensity: 0.27, roughness: 0.8 });
-  for (const slot of slots) {
-    const length = hubRadius - 1.68, radius = (hubRadius + 1.68) / 2;
-    mesh(hub, new THREE.BoxGeometry(0.10, 0.09, length), ceilingBeams, slot.sin * radius, HEIGHT - 0.04, -slot.cos * radius, slot.ry);
-  }
-  const chandelier = new THREE.MeshBasicMaterial({ color: 0xffb978 });
-  mesh(hub, new THREE.CylinderGeometry(0.11, 0.11, 0.48, 12), bronze, 0, 3.10, 0);
-  for (const radius of [0.52, 0.91]) {
-    mesh(hub, new THREE.TorusGeometry(radius, 0.045, 7, 48), bronze, 0, 2.83, 0, 0, Math.PI / 2);
-    for (let i = 0; i < 8; i++) {
-      const a = i * Math.PI / 4;
-      mesh(hub, new THREE.CylinderGeometry(0.04, 0.05, 0.13, 7), chandelier, Math.cos(a) * radius, 2.78, Math.sin(a) * radius);
-    }
-  }
-  for (const r of [1.35, 1.51]) {
-    mesh(hub, new THREE.RingGeometry(r - 0.018, r, 80), brass, 0, 0.009, 0, 0, -Math.PI / 2);
-  }
-}
-
-// Targhetta sotto la locandina: voto tuo (oro se alto) oppure voto TMDb
-function plaqueTexture(f) {
-  const mine = Number(f.vote) || 0, tm = Number(f.vote_average) || 0;
-  const v = mine || tm, label = mine ? "VOTO" : (tm ? "TMDB" : "—");
-  const col = "#4b3a2c";
-  return canvasTex(256, 80, (g, w, h) => {
-    g.fillStyle = "#cdbb9e"; g.fillRect(0, 0, w, h);
-    g.strokeStyle = col; g.globalAlpha = 0.7; g.lineWidth = 3; g.strokeRect(3, 3, w - 6, h - 6); g.globalAlpha = 1;
-    g.fillStyle = col; g.textBaseline = "middle"; g.textAlign = "left";
-    g.font = "800 40px Outfit, sans-serif"; g.fillText(v ? (mine ? String(mine) : tm.toFixed(1)) : "—", 22, 42);
-    g.textAlign = "right"; g.font = "700 20px Outfit, sans-serif"; g.letterSpacing = "2px"; g.fillText(label, w - 18, 42);
+    g.strokeStyle = "#363029a0";
+    g.lineWidth = 2.5;
+    g.beginPath(); g.moveTo(12, 72); g.quadraticCurveTo(x * 0.64, 69, x + 3, 74); g.stroke();
   });
 }
 
-function buildRoom(gallery) {
-  const { shell, theme, width, depth, panels, frontHalf, wallSlope, wallAngle } = gallery;
-  const sideLength = Math.hypot(depth, width / 2 - frontHalf);
-  const sideCenter = (frontHalf + width / 2) / 2;
-  const footprint = (isCeiling) => {
-    const geometry = new THREE.PlaneGeometry(width, depth);
-    const position = geometry.getAttribute("position");
-    for (let i = 0; i < position.count; i++) {
-      const z = -depth / 2 + (isCeiling ? 1 : -1) * position.getY(i);
-      position.setX(i, Math.sign(position.getX(i)) * roomHalfWidth(gallery, z));
-    }
-    return geometry;
-  };
-  const { wall: finish, floor: flooring } = theme;
-  const panelColor = new THREE.Color(finish.tint ?? 0xaaaaaa).lerp(wallFinish, 0.60);
-  const wallSpec = { ...finish, tint: panelColor };
-  const wall = specMat(wallSpec, sideLength / finish.tile[0], HEIGHT / finish.tile[1]);
-  const rear = specMat(wallSpec, width / finish.tile[0], HEIGHT / finish.tile[1]);
-  for (const material of [wall, rear]) {
-    material.emissive.setHex(0x928374);
-    material.emissiveMap = material.map;
-    material.emissiveIntensity = 0.16;
-  }
-  const floorColor = new THREE.Color(flooring.tint ?? 0xaaaaaa).lerp(wallFinish, 0.52);
-  const floor = specMat({ ...flooring, tint: floorColor }, width / flooring.tile[0], depth / flooring.tile[1]);
-  const ceilColor = new THREE.Color(theme.ceil).lerp(new THREE.Color(0x998a7f), 0.55);
-  const ceiling = surface("plaster", width / 2.2, depth / 2.2, ceilColor);
-  const wainscot = surface("planks", sideLength / 2.1, 0.6, 0x6d503d);
-  const rearWainscot = surface("planks", width / 2.1, 0.6, 0x6d503d);
+function paintLabel(group, text, side, y, z, seed) {
+  const ink = new THREE.MeshStandardMaterial({
+    map: markerTexture(text, seed), transparent: true, depthWrite: false, roughness: 0.98,
+    emissive: 0x655b4e, emissiveIntensity: 0.08
+  });
+  const sign = mesh(group, new THREE.PlaneGeometry(1.63, 0.45), ink, side * (HALF_WIDTH - 0.017), y, z, -side * Math.PI / 2);
+  sign.rotateZ(side * 0.055);
+}
+
+function buildSection(index) {
+  const shell = new THREE.Group();
+  shell.position.z = -index * LENGTH;
+  scene.add(shell);
+  const section = { index, shell, posters: null };
+  sections.set(index, section);
+  mesh(shell, new THREE.PlaneGeometry(HALF_WIDTH * 2, LENGTH), floor, 0, 0, -LENGTH / 2, 0, -Math.PI / 2);
+  mesh(shell, new THREE.PlaneGeometry(HALF_WIDTH * 2, LENGTH), ceiling, 0, HEIGHT, -LENGTH / 2, 0, Math.PI / 2);
   for (const side of [-1, 1]) {
-    const x = side * sideCenter;
-    const ry = -side * (Math.PI / 2 + wallAngle);
-    mesh(shell, new THREE.PlaneGeometry(sideLength, HEIGHT), wall, x, HEIGHT / 2, -depth / 2, ry);
-    mesh(shell, new THREE.PlaneGeometry(sideLength, 0.65), wainscot, x - side * 0.018, 0.325, -depth / 2, ry);
-    for (const y of [0.083, 0.65, 3.18]) mesh(shell, new THREE.BoxGeometry(0.072, 0.068, sideLength), darkWood, x - side * 0.033, y, -depth / 2, -side * wallAngle);
-  }
-  mesh(shell, new THREE.PlaneGeometry(width, HEIGHT), rear, 0, HEIGHT / 2, -depth);
-  mesh(shell, new THREE.PlaneGeometry(width, 0.65), rearWainscot, 0, 0.325, -depth + 0.018);
-  mesh(shell, footprint(false), floor, 0, 0, -depth / 2, 0, -Math.PI / 2);
-  mesh(shell, footprint(true), ceiling, 0, HEIGHT, -depth / 2, 0, Math.PI / 2);
-  for (const y of [0.083, 0.65, 3.18]) mesh(shell, new THREE.BoxGeometry(width, 0.068, 0.072), darkWood, 0, y, -depth + 0.033);
-  mountSign(shell, labelTexture([["Atrio", 56, 92]], 512, 160, "#473a2c", "#cdbb9e"), 0.84, 0.22, 3.07, -0.035, Math.PI);
-
-  const lampCount = Math.max(1, Math.round(depth / 3.6));
-  const glass = new THREE.MeshStandardMaterial({ color: 0xf5dfbf, emissive: 0xffcd94, emissiveIntensity: 0.68, roughness: 0.38 });
-  for (let i = 0; i < lampCount; i++) {
-    const z = -depth * (i + 0.5) / lampCount;
-    mesh(shell, new THREE.CylinderGeometry(0.12, 0.12, 0.035, 12), brass, 0, HEIGHT - 0.019, z);
-    mesh(shell, new THREE.CylinderGeometry(0.018, 0.018, 0.27, 8), brass, 0, HEIGHT - 0.16, z);
-    mesh(shell, new THREE.CylinderGeometry(0.15, 0.31, 0.118, 16), brass, 0, HEIGHT - 0.35, z);
-    mesh(shell, new THREE.SphereGeometry(0.112, 12, 8), glass, 0, HEIGHT - 0.42, z);
-    gallery.lights.push({
-      position: shell.localToWorld(new THREE.Vector3(0, 2.79, z)),
-      color: gallery.genre === "Horror" ? 0xffca99 : 0xffdebd,
-      power: gallery.genre === "Horror" ? 16 : 23, exterior: false
-    });
-  }
-  const displayWood = panels.length ? surface("rawwood", 1.7, 1.3, 0x765f4b) : null;
-  for (const { x, z } of panels) {
-    const panelWidth = 3 * FRAME_SPACING;
-    mesh(shell, new THREE.BoxGeometry(panelWidth, 1.91, 0.12), displayWood, x, 1.66, z, Math.PI / 2);
-    for (const offset of [-panelWidth / 2 + 0.19, panelWidth / 2 - 0.19]) {
-      mesh(shell, new THREE.BoxGeometry(0.12, 0.75, 0.11), darkWood, x, 0.375, z + offset);
-      mesh(shell, new THREE.BoxGeometry(0.6, 0.07, 0.28), darkWood, x, 0.035, z + offset);
+    const x = side * HALF_WIDTH, ry = -side * Math.PI / 2;
+    mesh(shell, new THREE.PlaneGeometry(LENGTH, HEIGHT), index % 4 === 2 ? brick : plaster, x, HEIGHT / 2, -LENGTH / 2, ry);
+    box(shell, wood, 0.095, 0.23, LENGTH, x - side * 0.041, 0.115, -LENGTH / 2);
+    box(shell, wood, 0.073, 0.16, LENGTH, x - side * 0.028, HEIGHT - 0.078, -LENGTH / 2);
+    box(shell, brick, 0.15, HEIGHT - 0.11, 0.16, x - side * 0.06, HEIGHT / 2, -0.07);
+    const conduitX = x - side * 0.19;
+    const conduit = mesh(shell, new THREE.CylinderGeometry(0.024, 0.024, LENGTH, 8), metal,
+      conduitX, HEIGHT - 0.24, -LENGTH / 2, 0, Math.PI / 2);
+    for (const z of [-2.7, -6.25]) {
+      box(shell, metal, 0.077, 0.072, 0.083, conduitX, conduit.position.y, z);
     }
-    gallery.boxes.push({ x, z, halfWidth: 0.3, halfDepth: panelWidth / 2 });
-    addContactShadow(shell, x, z, 1.2, panelWidth + 0.8);
-  }
-}
-
-const exhibitsInMemory = new Map();
-const MAX_EXHIBITS = 6;
-function showExhibit(gallery) {
-  let exhibit = gallery.exhibits.get(gallery.page);
-  if (!exhibit) {
-    const group = new THREE.Group(), posters = [];
-    exhibit = { group, posters, gallery, page: gallery.page, disposed: false };
-    gallery.exhibits.set(gallery.page, exhibit);
-    const capacity = gallery.displays.length;
-    gallery.films.slice(gallery.page * capacity, (gallery.page + 1) * capacity).forEach((film, i) => {
-      const [x, z, ry] = gallery.displays[i];
-      const frame = new THREE.Group();
-      frame.position.set(x, 1.79, z);
-      frame.rotation.y = ry;
-      group.add(frame);
-      const frameMat = darkWood;
-      const moulding = mesh(frame, new THREE.BoxGeometry(1.12, 1.62, 0.044), frameMat);
-      moulding.userData.keepMaterial = true;
-      const fallback = placeholderPoster(film);
-      const mat = new THREE.MeshStandardMaterial({ map: fallback, emissiveMap: fallback, emissive: 0xffffff, emissiveIntensity: 0.26, roughness: 0.64 });
-      const artwork = mesh(frame, new THREE.PlaneGeometry(1.0, 1.5), mat, 0, 0, 0.024);
-      artwork.userData.film = film;
-      const plaque = plaqueTexture(film);
-      mesh(frame, new THREE.PlaneGeometry(0.62, 0.19), new THREE.MeshBasicMaterial({ map: plaque }), 0, -0.97, 0.025);
-      const poster = { artwork, film, size: 0 };
-      posters.push(poster);
-
-    });
-  }
-  if (gallery.display !== exhibit) {
-    gallery.display?.group.removeFromParent();
-    gallery.display = exhibit;
-    gallery.shell.add(exhibit.group);
-  }
-  exhibitsInMemory.delete(exhibit);
-  exhibitsInMemory.set(exhibit, true);
-  if (exhibitsInMemory.size > MAX_EXHIBITS) {
-    const old = [...exhibitsInMemory.keys()].find((item) => item !== exhibit && item !== active?.display);
-    if (old) {
-      exhibitsInMemory.delete(old);
-      old.disposed = true;
-      old.gallery.exhibits.delete(old.page);
-      if (old.gallery.display === old) old.gallery.display = null;
-      old.group.removeFromParent();
-      clearGroup(old.group);
+    if ((index + (side === 1 ? 1 : 0)) % 3 === 0) {
+      mesh(shell, new THREE.CylinderGeometry(0.019, 0.019, 2.48, 8), metal,
+        x - side * 0.07, 1.65, -0.23);
+      box(shell, metal, 0.085, 0.20, 0.15, x - side * 0.079, 1.17, -0.23);
     }
   }
-  if (!gallery.dressed) {
-    gallery.dressed = true;
-    void dress(gallery);
+  if (index % 2 === 0) {
+    box(shell, wood, HALF_WIDTH * 2, 0.28, 0.25, 0, HEIGHT - 0.14, -0.125);
   }
+  for (let j = 0; j < 2; j++) {
+    const z = -(j + 0.5) * fixtureSpacing, x = j === 0 ? -0.22 : 0.32;
+    box(shell, metal, 0.07, 0.3, 0.07, x, HEIGHT - 0.15, z);
+    mesh(shell, new THREE.CylinderGeometry(0.13, 0.32, 0.14, 14), metal, x, HEIGHT - 0.34, z);
+    mesh(shell, new THREE.SphereGeometry(0.095, 10, 7), index % 4 === 2 ? bulbCold : bulb, x, HEIGHT - 0.42, z);
+  }
+  const ends = [];
+  if (index === 0) ends.push([0, Math.PI]);
+  if (index === sectionCount - 1) ends.push([-LENGTH, 0]);
+  for (const [z, ry] of ends) {
+    mesh(shell, new THREE.PlaneGeometry(HALF_WIDTH * 2, HEIGHT), brick, 0, HEIGHT / 2, z, ry);
+    const inset = z + Math.cos(ry) * 0.045;
+    box(shell, wood, 1.48, 2.29, 0.1, 0, 1.15, inset);
+    box(shell, metal, 1.28, 2.14, 0.08, 0, 1.08, inset + Math.cos(ry) * 0.04);
+    box(shell, wood, 0.09, 0.095, 0.09, 0.47, 1.02, inset + Math.cos(ry) * 0.09);
+  }
+  if (index % 2 === 0) void addProp(section);
+  return section;
 }
 
-function loadPoster(exhibit, poster, size) {
-  const url = posterUrl(poster.film.poster_path, `w${size}`);
+async function addProp(section) {
+  const names = ["chair", "cart", "bin", "stool"];
+  const model = await loadModel(names[Math.floor(section.index / 2) % names.length]);
+  if (!model || sections.get(section.index) !== section) return;
+  const item = model.scene.clone(true);
+  item.position.set(-model.center.x, -model.box.min.y, -model.center.z);
+  const stand = new THREE.Group();
+  const scale = Math.min(0.96 / model.size.y, 0.58 / Math.max(model.size.x, model.size.z));
+  const side = section.index % 4 === 0 ? -1 : 1;
+  stand.position.set(side * (HALF_WIDTH - 0.37), 0, -5.8);
+  stand.scale.setScalar(scale);
+  stand.rotation.y = side * 0.25;
+  stand.add(item);
+  section.shell.add(stand);
+  section.prop = { x: stand.position.x, z: section.shell.position.z + stand.position.z };
+}
+
+function hangPosters(section) {
+  const group = new THREE.Group(), items = [];
+  const start = section.index * FILMS_PER_SECTION;
+  const selection = films.slice(start, start + FILMS_PER_SECTION);
+  section.shell.add(group);
+  const display = { group, items, disposed: false };
+  section.posters = display;
+  const random = randomSequence(1679 + section.index * 16411);
+  const slots = [];
+  for (const side of [-1, 1]) {
+    for (let column = 0; column < 7; column++) {
+      for (let row = 0; row < 3; row++) slots.push({ side, column, row });
+    }
+  }
+  mix(slots, random);
+  selection.forEach((film, i) => {
+    const { side, column, row } = slots[i];
+    const z = -0.75 - column * 1.18 + (random() - 0.5) * 0.51;
+    const y = 0.77 + row * 0.79 + (random() - 0.5) * 0.32;
+    const h = 0.65 + random() * 0.56 + (row === 1 ? 0.13 : 0), w = h * (0.62 + random() * 0.12);
+    const sheet = new THREE.Group();
+    sheet.position.set(side * (HALF_WIDTH - 0.025 - i * 0.0009), Math.min(y, HEIGHT - 0.16 - h / 2), z);
+    sheet.rotation.y = -side * Math.PI / 2;
+    sheet.rotateZ((random() - 0.5) * 0.42);
+    group.add(sheet);
+    mesh(sheet, new THREE.PlaneGeometry(w + 0.025, h + 0.022), paper);
+    const map = placeholderPoster(film);
+    const material = new THREE.MeshStandardMaterial({
+      map, emissiveMap: map, emissive: 0xcabbaa, emissiveIntensity: 0.20,
+      color: random() < 0.28 ? 0xc4b49f : 0xe7ded0, roughness: 0.93
+    });
+    const artwork = mesh(sheet, new THREE.PlaneGeometry(w, h), material, 0, 0, 0.0025);
+    artwork.userData.film = film;
+    items.push({ artwork, film, size: 0, requested: 0, z: section.shell.position.z + z });
+    if (random() < 0.57) {
+      const strip = mesh(sheet, new THREE.PlaneGeometry(0.13, 0.049), tape, w * (random() < 0.5 ? -0.30 : 0.33), h / 2 - 0.009, 0.0045);
+      strip.rotateZ((random() - 0.5) * 0.9);
+    } else {
+      mesh(sheet, new THREE.CircleGeometry(0.012, 7), tack, 0, h / 2 - 0.031, 0.0045);
+    }
+  });
+  const genres = mix([...new Set(selection.flatMap(filmGenres))], random);
+  genres.slice(0, 4).forEach((genre, i) => {
+    paintLabel(group, (LABEL[genre] || genre).toUpperCase(), i % 2 ? 1 : -1,
+      2.73 + random() * 0.16, -1.05 - i * 1.82 + random() * 0.34, section.index * 15 + i);
+  });
+  return display;
+}
+
+let loadingPosters = 0;
+function loadPoster(display, item, size) {
+  const url = posterUrl(item.film.poster_path, `w${size}`);
+  item.requested = size;
   if (!url) return;
+  loadingPosters++;
   texLoader.load(url, (texture) => {
-    if (exhibit.disposed || poster.size >= size) { texture.dispose(); return; }
-    poster.size = size;
+    loadingPosters--;
+    if (display.disposed || item.size >= size) { texture.dispose(); return; }
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.anisotropy = aniso;
-    const mat = poster.artwork.material;
-    mat.map.dispose();
-    mat.map = mat.emissiveMap = texture;
-    mat.needsUpdate = true;
-  });
+    const material = item.artwork.material;
+    material.map.dispose();
+    material.map = material.emissiveMap = texture;
+    material.needsUpdate = true;
+    item.size = size;
+  }, undefined, () => { loadingPosters--; });
 }
 
-const PRESET = { can: 2.4, ammo: 1.5, stove: 0.9, slamp1: 0.72, slamp2: 0.55, tank: 1.05, marble_bust_01: 1.15, lion_head: 1.15, horse_head: 1.25, vintage_pocket_watch: 5, seadogs_compass: 3, fishermans_hat: 1.3, spray_paint_bottles_02: 1.3, wicker_basket_02: 1.3, ornate_mirror_01: 1.8 };
-async function placeProp(gallery, spec, x, z, ry, maxH, y = 0) {
-  const [name, base] = spec.split("@");
-  const model = await loadModel(base || name);
-  if (!model) return;
-  const scale = Math.min(PRESET[base || name] ?? 1, maxH / model.size.y, 0.78 / Math.max(model.size.x, model.size.z));
-  const inner = model.scene.clone(true);
-  inner.position.set(-model.center.x, -model.box.min.y, -model.center.z);
-  const child = new THREE.Group();
-  child.position.set(x, y, z);
-  child.rotation.y = ry;
-  child.scale.setScalar(scale);
-  child.add(inner);
-  gallery.shell.add(child);
-  if (y === 0) {
-    const radius = Math.hypot(model.size.x, model.size.z) * scale / 2;
-    gallery.boxes.push({ x, z, radius });
-    addContactShadow(gallery.shell, x, z, radius * 3.3, radius * 2.6);
+function updateNearby() {
+  const center = Math.min(sectionCount - 1, Math.max(0, Math.floor(-camera.position.z / LENGTH)));
+  for (let i = Math.max(0, center - SECTION_RADIUS); i <= Math.min(sectionCount - 1, center + SECTION_RADIUS); i++) {
+    if (!sections.has(i)) buildSection(i);
+    const section = sections.get(i);
+    if (Math.abs(i - center) <= POSTER_RADIUS && !section.posters) hangPosters(section);
   }
-  if (base) await placeProp(gallery, name, x, z, ry, 0.85, model.size.y * scale);
+  const queue = [];
+  for (const [index, section] of sections) {
+    const distance = Math.abs(index - center);
+    if (distance > POSTER_RADIUS + 1 && section.posters) {
+      section.posters.disposed = true;
+      disposeGroup(section.posters.group);
+      section.posters = null;
+    }
+    if (distance > SECTION_RADIUS) {
+      disposeGroup(section.shell);
+      sections.delete(index);
+    } else if (section.posters && distance <= POSTER_RADIUS) {
+      for (const item of section.posters.items) {
+        const d = Math.abs(item.z - camera.position.z);
+        const size = d < 2.5 && item.size === 185 ? 342 : 185;
+        if (d < 13 && item.requested < size) queue.push({ display: section.posters, item, size, d });
+      }
+    }
+  }
+  queue.sort((a, b) => a.d - b.d);
+  for (const { display, item, size } of queue.slice(0, Math.max(0, 8 - loadingPosters))) loadPoster(display, item, size);
 }
 
-async function dress(gallery) {
-  const cfg = PROPS[gallery.genre];
-  if (!cfg) return;
-  const { depth } = gallery;
-  const side = (z) => roomHalfWidth(gallery, z) - 0.52;
-  const placements = [
-    [cfg.entrance[0], -side(-0.52), -0.52, Math.PI / 7, 2.15],
-    [cfg.entrance[1], side(-0.52), -0.52, -Math.PI / 7, 2.15],
-    [cfg.end[0], -side(-depth + 0.55), -depth + 0.55, Math.PI / 5, 1.28],
-    [cfg.end[1], side(-depth + 0.55), -depth + 0.55, -Math.PI / 5, 1.28],
-    [cfg.floor[0], -side(-depth * 0.42), -depth * 0.42, Math.PI / 2, 0.52],
-    [cfg.floor[1], side(-depth * 0.62), -depth * 0.62, -Math.PI / 2, 0.52],
-  ];
-  await Promise.all(placements.filter(([spec]) => spec).map((args) => placeProp(gallery, ...args)));
+function updateLighting() {
+  const nearest = Math.round(-camera.position.z / fixtureSpacing - 0.5);
+  for (let i = 0; i < lamps.length; i++) {
+    const index = nearest + i - 2, light = lamps[i];
+    if (index < 0 || index >= sectionCount * 2) { light.intensity = 0; continue; }
+    const cold = Math.floor(index / 2) % 4 === 2;
+    light.position.set(index % 2 ? 0.32 : -0.22, HEIGHT - 0.53, -(index + 0.5) * fixtureSpacing);
+    light.color.setHex(cold ? 0xc4d8e9 : 0xffd5aa);
+    light.intensity = cold ? 13 : index % 3 ? 17 : 23;
+  }
+}
+
+function moveCamera(x, z) {
+  camera.position.set(x, 1.63, z);
+}
+
+function walkable(x, z, oldX, oldZ) {
+  if (Math.abs(x) > HALF_WIDTH - 0.23 || z > -0.29 || z < -totalLength + 0.29) return false;
+  const prop = sections.get(Math.floor(-z / LENGTH))?.prop;
+  if (!prop) return true;
+  const d = Math.hypot(x - prop.x, z - prop.z);
+  return d >= 0.61 || d >= Math.hypot(oldX - prop.x, oldZ - prop.z);
 }
 
 // ─── controlli ───────────────────────────────────────────────────────────────
@@ -640,9 +460,9 @@ const R = 46;
 canvas.addEventListener("pointerdown", (e) => {
   if (!ctl.enabled) return;
   if (e.clientX < innerWidth * 0.4 && mp === null && e.pointerType === "touch") {
-    mp = e.pointerId; mo = { x: e.clientX, y: e.clientY }; moveTap = { time: performance.now(), dragged: false };
+    mp = e.pointerId; mo = { x: e.clientX, y: e.clientY }; moveTap = { dragged: false };
     stick.style.left = e.clientX + "px"; stick.style.top = e.clientY + "px"; stick.style.opacity = 1; knob.style.transform = "";
-  } else if (lp === null) { lp = e.pointerId; lo = { x: e.clientX, y: e.clientY }; tapStart = { x: e.clientX, y: e.clientY, t: performance.now(), moved: 0 }; }
+  } else if (lp === null) { lp = e.pointerId; lo = { x: e.clientX, y: e.clientY }; tapStart = { moved: 0 }; }
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
   e.preventDefault();
 }, { passive: false });
@@ -661,12 +481,12 @@ canvas.addEventListener("pointermove", (e) => {
 function endPtr(e) {
   if (e.pointerId === mp) {
     mp = null; ctl.mx = ctl.my = 0; stick.style.opacity = 0;
-    if (!moveTap.dragged && performance.now() - moveTap.time < 350 && e.type === "pointerup") onTap(e.clientX, e.clientY);
+    if (!moveTap.dragged && e.type === "pointerup") onTap(e.clientX, e.clientY);
     moveTap = null;
   }
   if (e.pointerId === lp) {
     lp = null;
-    if (tapStart && tapStart.moved < 10 && performance.now() - tapStart.t < 350 && e.type === "pointerup") onTap(e.clientX, e.clientY);
+    if (tapStart && tapStart.moved < 10 && e.type === "pointerup") onTap(e.clientX, e.clientY);
   }
 }
 canvas.addEventListener("pointerup", endPtr); canvas.addEventListener("pointercancel", endPtr);
@@ -680,9 +500,10 @@ addEventListener("blur", () => {
 
 const ray = new THREE.Raycaster();
 function onTap(x, y) {
-  if (!active?.display || !ctl.enabled) return;
+  if (!ctl.enabled) return;
   ray.setFromCamera(new THREE.Vector2(x / innerWidth * 2 - 1, -(y / innerHeight) * 2 + 1), camera);
-  const hit = ray.intersectObjects(active.display.posters.map((p) => p.artwork), false)[0];
+  const visible = [...sections.values()].flatMap((section) => section.posters?.items.map(({ artwork }) => artwork) || []);
+  const hit = ray.intersectObjects(visible, false)[0];
   if (hit && hit.distance < 9) openCard(hit.object.userData.film, hit.object.material.map);
 }
 // ─── scheda film ─────────────────────────────────────────────────────────────
@@ -696,136 +517,6 @@ function openCard(f, tex) {
   $("card").hidden = false; ctl.enabled = false;
 }
 $("c-close").onclick = () => { $("card").hidden = true; ctl.enabled = true; };
-
-// ─── navigazione continua ───────────────────────────────────────────────────
-let active = null;
-const localX = (slot, x, z) => (x - slot.x) * slot.cos + (z - slot.z) * slot.sin;
-const localZ = (slot, x, z) => -(x - slot.x) * slot.sin + (z - slot.z) * slot.cos;
-
-function moveCamera(x, z) {
-  camera.position.set(x, 1.6, z);
-}
-
-function setGallery(gallery) {
-  if (active === gallery) return;
-  active = gallery;
-  $("back").hidden = !gallery;
-  $("exit").hidden = !!gallery;
-  $("where").textContent = gallery ? LABEL[gallery.genre] || gallery.genre : "Atrio";
-  if (gallery) showExhibit(gallery);
-  updatePages();
-}
-
-function updatePages() {
-  const count = active?.pages || 0;
-  $("exhibits").hidden = count <= 1;
-  if (count <= 1) return;
-  $("exhibit-count").textContent = `${active.page + 1} / ${count}`;
-  $("previous").disabled = active.page === 0;
-  $("next").disabled = active.page + 1 === count;
-}
-
-function changePage(step) {
-  if (!active || !ctl.enabled) return;
-  const page = active.page + step;
-  if (page < 0 || page >= active.pages) return;
-  active.page = page;
-  showExhibit(active);
-  updatePages();
-}
-
-$("previous").onclick = () => changePage(-1);
-$("next").onclick = () => changePage(1);
-$("back").onclick = () => {
-  const gallery = active;
-  if (!gallery) return;
-  moveCamera(0, 0);
-  yaw = gallery.ry;
-  pitch = 0;
-  setGallery(null);
-};
-
-function roomAt(x, z) {
-  return galleries.find((g) => {
-    const lx = localX(g, x, z), lz = localZ(g, x, z);
-    return lz < 0 && lz > -g.depth && Math.abs(lx) < roomHalfWidth(g, lz);
-  }) || null;
-}
-
-function walkable(x, z, ox, oz) {
-  const outside = slots.find((slot) => localZ(slot, x, z) < CLEARANCE);
-  if (!outside) return true;
-  const gallery = roomAt(x, z) || outside.gallery;
-  if (!gallery) return false;
-  const lx = localX(gallery, x, z), lz = localZ(gallery, x, z);
-  if (Math.abs(lz) < CLEARANCE) return Math.abs(lx) < ARCH - CLEARANCE;
-  if (lz >= 0 || lz < -gallery.depth + CLEARANCE || Math.abs(lx) > roomHalfWidth(gallery, lz) - CLEARANCE) return false;
-  const x0 = localX(gallery, ox, oz), z0 = localZ(gallery, ox, oz);
-  return !gallery.boxes.some((b) => {
-    if (b.halfWidth) {
-      return Math.abs(lx - b.x) < b.halfWidth + CLEARANCE && Math.abs(lz - b.z) < b.halfDepth + CLEARANCE;
-    }
-    const d = Math.hypot(lx - b.x, lz - b.z);
-    return d < b.radius + CLEARANCE && d < Math.hypot(x0 - b.x, z0 - b.z);
-  });
-}
-
-function updateNearby() {
-  const { x, z } = camera.position;
-  const adjacent = galleries
-    .map((g) => ({ g, d: Math.hypot(x - g.x, z - g.z) }))
-    .filter(({ g, d }) => g !== active && d < 8)
-    .sort((a, b) => a.d - b.d)
-    .slice(0, 2);
-  for (const { g } of adjacent) showExhibit(g);
-  for (const g of [active, ...adjacent.map(({ g }) => g), galleries[0]]) {
-    if (!g?.display) continue;
-    const lx = localX(g, x, z), lz = localZ(g, x, z);
-    const isActive = g === active;
-    for (const p of g.display.posters) {
-      const pos = p.artwork.parent.position;
-      const distance = Math.hypot(lx - pos.x, lz - pos.z);
-      if (!p.preview && (isActive ? distance < 10.5 : (distance < 9 || galleries[0] === g && Math.abs(pos.x) < 1.4))) {
-        p.preview = true;
-        loadPoster(g.display, p, 185);
-      }
-      if (isActive && !p.upgrading && distance < 2.65) {
-        p.upgrading = true;
-        loadPoster(g.display, p, 342);
-      }
-    }
-  }
-}
-
-const hubLight = { position: new THREE.Vector3(0, 2.63, 0), color: 0xffddb9, power: 45 };
-scene.fog.color.setHex(ambient.fog[0]);
-scene.fog.density = ambient.fog[1];
-scene.background.copy(scene.fog.color);
-hemi.color.setHex(ambient.sky);
-hemi.groundColor.setHex(ambient.ground);
-hemi.intensity = 0.99;
-
-function updateLighting() {
-  const nearby = [];
-  for (const g of galleries) {
-    for (const fixture of g.lights) {
-      const d = fixture.position.distanceToSquared(camera.position);
-      if (d < 110 && (fixture.exterior || g === active || d < 35)) {
-        nearby.push({ fixture, d });
-      }
-    }
-  }
-  nearby.push({ fixture: hubLight, d: hubLight.position.distanceToSquared(camera.position) });
-  nearby.sort((a, b) => a.d - b.d);
-  lamps.forEach((light, i) => {
-    const entry = nearby[i];
-    if (!entry) { light.intensity = 0; return; }
-    const { fixture, d } = entry;
-    light.position.copy(fixture.position);
-    light.color.setHex(fixture.color);
-    light.intensity = fixture.power * (1 - THREE.MathUtils.smoothstep(d, 48, 110));
-  });
-}
 
 // ─── loop ────────────────────────────────────────────────────────────────────
 let last = performance.now(), postT = 0;
@@ -847,7 +538,6 @@ function frame(now) {
       if (dx && walkable(ox + dx, oz, ox, oz)) moveCamera(ox + dx, oz);
       if (dz && walkable(camera.position.x, oz + dz, camera.position.x, oz)) moveCamera(camera.position.x, oz + dz);
     }
-    setGallery(roomAt(camera.position.x, camera.position.z));
     postT -= dt;
     if (postT < 0) { postT = 0.32; updateNearby(); }
   }
@@ -861,31 +551,21 @@ function frame(now) {
   if (!renderer) return;
   let db = { seen: [], watchlist: [] };
   try { db = (await Promise.race([loadDB(), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 8000))])) || db; } catch (e) { console.warn("loadDB", e); }
-  const by = groupByGenre(db);
-  if (q.has("demo")) Object.keys(THEMES).forEach((genre, i) => {
-    by.set(genre, demoFilms([72, 37, 22, 13, 8, 4][i % 6], genre));
-  });
-  // dal più bello al più brutto: voto tuo, poi voto TMDb
-  const list = [...by.entries()].filter(([, a]) => a.length).sort((a, b) => b[1].length - a[1].length);
-  buildHub(list.map(([genre, films]) => ({
-    genre, films: films.slice().sort((x, y) => rank(y) - rank(x)), ...displayLayout(films)
-  })));
-  moveCamera(0, 0);
-  $("where").textContent = "Atrio";
-  const requested = galleries.find((g) => g.genre === q.get("room"));
-  if (requested) {
-    moveCamera(requested.x + requested.sin * requested.depth / 2, requested.z - requested.cos * requested.depth / 2);
-    yaw = requested.ry;
-    setGallery(requested);
-  }
-  const ahead = requested || galleries[0];
-  if (ahead) showExhibit(ahead);
+  films = q.has("demo")
+    ? mix(demoFilms(280, ["Horror", "Mistero", "Crime", "Commedia", "Dramma", "Fantascienza", "Western", "Thriller"]), randomSequence(86))
+    : libraryFilms(db);
+  sectionCount = Math.max(1, Math.ceil(films.length / FILMS_PER_SECTION));
+  totalLength = sectionCount * LENGTH;
+  const genre = q.get("room");
+  const requested = genre ? films.findIndex((film) => filmGenres(film).some((g) => g === genre || LABEL[g] === genre)) : -1;
+  const initialSection = requested >= 0 ? Math.floor(requested / FILMS_PER_SECTION) : Math.min(1, Math.floor(sectionCount / 2));
+  moveCamera(0, -(initialSection * LENGTH + (sectionCount > 1 ? 2.55 : 1.05)));
+  yaw = 0.19;
+  pitch = -0.015;
   updateNearby();
-  if (q.has("debug")) window.__s = { galleries, camera, scene, moveCamera, walkable, roomAt, changePage, setView: (y, p) => { yaw = y; pitch = p; }, get active() { return active; } };
-  const titles = new Set([...(db.seen || []), ...(db.watchlist || [])].map((f) => `${f.media_type}|${f.id}`)).size;
-  $("intro-msg").textContent = list.length ? (q.has("demo") ? `${list.length} sale dimostrative` : `${list.length} sale · ${titles} titoli`) : "Aggiungi titoli a CineTracker per popolare le sale.";
+  if (q.has("debug")) window.__s = { films, sections, camera, scene, moveCamera, walkable, updateNearby, totalLength, setView: (y, p) => { yaw = y; pitch = p; } };
+  $("intro-msg").textContent = films.length ? `${films.length} locandine` : "Aggiungi titoli a CineTracker per vedere le tue locandine.";
   $("intro").classList.remove("loading");
-  if (requested) $("go").textContent = `Entra · ${LABEL[requested.genre] || requested.genre}`;
   $("go").hidden = false;
   $("go").onclick = () => {
     $("intro").remove();

@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#000000">
 <title>CineTracker · Stanze</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700;800;900&family=Inter:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="stanze/stanze.css?v=df6c3f1">
+<link rel="stylesheet" href="stanze/stanze.css?v=corridoio">
 <script type="importmap">{ "imports": { "three": "./stanze/vendor/three.module.min.js" } }</script>
 </head>
 <body>
@@ -14,14 +14,8 @@
 <div id="fade"></div>
 <div id="hud">
   <a id="exit" href="./">‹ CineTracker</a>
-  <button id="back" hidden>‹ Atrio</button>
-  <div id="where"></div>
+  <div id="where">Corridoio</div>
 </div>
-<nav id="exhibits" aria-label="Locandine della sala" hidden>
-  <button id="previous" type="button" aria-label="Locandine precedenti">‹</button>
-  <span id="exhibit-count" aria-live="polite"></span>
-  <button id="next" type="button" aria-label="Locandine successive">›</button>
-</nav>
 <div id="stick"><i></i></div>
 <div id="card" hidden>
   <div class="card-in">
@@ -38,13 +32,13 @@
 <div id="intro" class="loading">
   <div class="intro-panel">
     <div class="intro-brand"><img src="icon-192.png" alt=""> CineTracker</div>
-    <h1>Stanze</h1>
+    <h1>Il corridoio</h1>
     <p id="intro-msg" role="status">Apro la libreria…</p>
-    <button id="go" type="button" hidden>Entra nell’atrio</button>
+    <button id="go" type="button" hidden>Entra nel corridoio</button>
     <p class="intro-controls"><span class="keyboard">WASD per muoverti · Trascina per guardarti attorno</span><span class="touch">Muoviti a sinistra · Guarda a destra</span><br>Tocca una locandina per aprire la scheda</p>
     <a href="./">Torna a CineTracker</a>
   </div>
 </div>
-<script type="module" src="stanze/stanze.js?v=df6c3f1"></script>
+<script type="module" src="stanze/stanze.js?v=corridoio"></script>
 </body>
 </html>
