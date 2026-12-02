@@ -1,15 +1,15 @@
-import { supabase } from "./supabase.js?v=4ec919a";
+import { supabase } from "./supabase.js?v=6bbe45e";
 import {
   uniqueKey, normalizedItem, sanitizeVoteInput, parseUserVote,
   decadeOf, posterUrl, buildDateRange, randomPage,
   escapeHtml, mediaLabel, rawNumberToFixed, mergeRemoteIntoLocal,
   GENRE_NAME_TO_ID, matchedFavoriteActors
-} from "./cine-core.js?v=4ec919a";
-import { FAVORITE_ACTORS } from "./taste-profile.js?v=4ec919a";
+} from "./cine-core.js?v=6bbe45e";
+import { FAVORITE_ACTORS } from "./taste-profile.js?v=6bbe45e";
 import {
   loadDB, saveDB, queueRealtimeSync, hasReliableBaseline, loadSuggestHistory, saveSuggestHistory,
   loadLatestReport, regenerateReport, getGenreView, setGenreView
-} from "./storage.js?v=4ec919a";
+} from "./storage.js?v=6bbe45e";
 import {
   showToast, haptic, animateStats,
   initScreens, switchScreen, getPreviousScreen, SCREENS,
@@ -18,10 +18,10 @@ import {
   toggleRankingList,
   renderTonightFive, renderDiscoverResult, renderClassicResult, renderDetailFacts,
   renderReportMeta, renderReportContent
-} from "./ui.js?v=4ec919a";
+} from "./ui.js?v=6bbe45e";
 import {
   tmdbSearch, tmdbFetchDetail, tmdbFetchDiscoverLevel, buildFallbackQueries
-} from "./tmdb.js?v=4ec919a";
+} from "./tmdb.js?v=6bbe45e";
 
 const API_KEY = "f8d5e378edf5128176f0d89f49310151";
 const BASE_URL = "https://api.themoviedb.org/3";

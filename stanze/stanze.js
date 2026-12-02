@@ -2,8 +2,8 @@
 // Corridoio continuo, con geometrie e locandine caricate vicino alla camera.
 import * as THREE from "three";
 import { GLTFLoader } from "./vendor/loaders/GLTFLoader.js";
-import { loadDB } from "../storage.js?v=4ec919a";
-import { posterUrl, titleOf, yearOf, extractDirector } from "../cine-core.js?v=4ec919a";
+import { loadDB } from "../storage.js?v=6bbe45e";
+import { posterUrl, titleOf, yearOf, extractDirector } from "../cine-core.js?v=6bbe45e";
 
 const $ = (id) => document.getElementById(id);
 const q = new URLSearchParams(location.search);
